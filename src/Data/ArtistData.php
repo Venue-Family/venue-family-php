@@ -6,6 +6,11 @@ class ArtistData
 {
     public readonly string $name;
 
+    /**
+     * @param  MediaData[]  $images
+     * @param  array<string, mixed>|null  $affiliation
+     * @param  EventData[]  $events
+     */
     public function __construct(
         public readonly int $id,
         public readonly string $artistName,
@@ -18,7 +23,10 @@ class ArtistData
         public readonly array $portfolioImages = [],
         public readonly array $socialMedia = [],
         public readonly array $links = [],
-        public readonly array $raw = []
+        public readonly array $raw = [],
+        public readonly array $images = [],
+        public readonly ?array $affiliation = null,
+        public readonly array $events = []
     ) {
         $this->name = $this->artistName;
     }
@@ -30,6 +38,24 @@ class ArtistData
             $socialMedia = is_array($data['social_media'])
                 ? $data['social_media']
                 : (array) $data['social_media'];
+        }
+
+        $images = [];
+        if (! empty($data['images']) && is_array($data['images'])) {
+            foreach ($data['images'] as $imageArr) {
+                if (is_array($imageArr)) {
+                    $images[] = MediaData::fromArray($imageArr);
+                }
+            }
+        }
+
+        $events = [];
+        if (! empty($data['events']) && is_array($data['events'])) {
+            foreach ($data['events'] as $eventArr) {
+                if (is_array($eventArr)) {
+                    $events[] = EventData::fromArray($eventArr);
+                }
+            }
         }
 
         $artistName = (string) ($data['artist_name'] ?? $data['name'] ?? '');
@@ -46,7 +72,10 @@ class ArtistData
             portfolioImages: $data['portfolio_images'] ?? [],
             socialMedia: $socialMedia,
             links: $data['links'] ?? [],
-            raw: $data
+            raw: $data,
+            images: $images,
+            affiliation: isset($data['affiliation']) && is_array($data['affiliation']) ? $data['affiliation'] : null,
+            events: $events
         );
     }
 

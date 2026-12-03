@@ -103,9 +103,9 @@ class EventsResource extends BaseResource
     /**
      * Retrieve details for a single event by ID or slug.
      */
-    public function find(int|string $eventIdOrSlug): EventData
+    public function find(int|string $eventIdOrSlug, array $query = []): EventData
     {
-        $response = $this->client->get($this->orgPath("events/{$eventIdOrSlug}"));
+        $response = $this->client->get($this->orgPath("events/{$eventIdOrSlug}"), $query);
         $item = $response['data'] ?? $response;
 
         return EventData::fromArray($item);
@@ -116,20 +116,31 @@ class EventsResource extends BaseResource
      *
      * @return EventDateData[]
      */
-    public function dates(int|string $eventIdOrSlug): array
+    public function dates(int|string $eventIdOrSlug, array $query = []): array
     {
-        $response = $this->client->get($this->orgPath("events/{$eventIdOrSlug}/dates"));
+        $response = $this->client->get($this->orgPath("events/{$eventIdOrSlug}/dates"), $query);
         $items = $response['data'] ?? $response;
 
         return array_map(fn (array $item) => EventDateData::fromArray($item), is_array($items) ? $items : []);
     }
 
     /**
+     * Retrieve a single event occurrence by event ID/slug and occurrence slug.
+     */
+    public function occurrence(int|string $eventIdOrSlug, string $occurrenceSlug, array $query = []): EventDateData
+    {
+        $response = $this->client->get($this->orgPath("events/{$eventIdOrSlug}/dates/{$occurrenceSlug}"), $query);
+        $item = $response['data'] ?? $response;
+
+        return EventDateData::fromArray($item);
+    }
+
+    /**
      * Retrieve a specific event date by ID.
      */
-    public function date(int $eventDateId): EventDateData
+    public function date(int $eventDateId, array $query = []): EventDateData
     {
-        $response = $this->client->get($this->orgPath("eventDates/{$eventDateId}"));
+        $response = $this->client->get($this->orgPath("eventDates/{$eventDateId}"), $query);
         $item = $response['data'] ?? $response;
 
         return EventDateData::fromArray($item);

@@ -41,6 +41,16 @@ class EventDateData
         ?string $description = null,
         ?string $eventStart = null,
         ?string $eventEnd = null,
+        public readonly ?string $type = null,
+        public readonly ?string $slug = null,
+        public readonly ?string $url = null,
+        public readonly ?string $publicUrl = null,
+        public readonly ?array $links = null,
+        public readonly array $times = [],
+        public readonly array $schedule = [],
+        public readonly array $spaces = [],
+        public readonly array $lineup = [],
+        public readonly ?string $state = null
     ) {
         $this->title = $title ?? $name ?? $this->raw['title'] ?? $this->raw['name'] ?? $this->event?->title;
         $this->name = $this->title;
@@ -101,7 +111,31 @@ class EventDateData
             description: $data['description'] ?? null,
             eventStart: $data['event_start'] ?? $data['starts_at'] ?? $data['start_time'] ?? null,
             eventEnd: $data['event_end'] ?? $data['ends_at'] ?? $data['end_time'] ?? null,
+            type: $data['type'] ?? null,
+            slug: $data['slug'] ?? null,
+            url: $data['url'] ?? null,
+            publicUrl: $data['public_url'] ?? null,
+            links: isset($data['links']) && is_array($data['links']) ? $data['links'] : null,
+            times: is_array($data['times'] ?? null) ? $data['times'] : [],
+            schedule: is_array($data['schedule'] ?? null) ? $data['schedule'] : [],
+            spaces: is_array($data['spaces'] ?? null) ? $data['spaces'] : [],
+            lineup: is_array($data['lineup'] ?? null) ? $data['lineup'] : [],
+            state: $data['state'] ?? null
         );
+    }
+
+    public function isEdition(): bool
+    {
+        if ($this->type === null || trim($this->type) === '') {
+            return true;
+        }
+
+        return ! in_array(strtolower(trim($this->type)), ['rehearsal', 'setup', 'cleanup', 'breakdown'], true);
+    }
+
+    public function effectiveLinks(): array
+    {
+        return ! empty($this->links) ? $this->links : ($this->event?->links ?? []);
     }
 
     public function isOnSale(): bool
@@ -172,6 +206,11 @@ class EventDateData
         $desc = preg_replace('/<span\s*>([\s\S]*?)<\/span>/i', '$1', $desc);
         $desc = preg_replace('/<\/?span[^>]*>/i', '', $desc);
 
+        // Repair malformed nested CommonMark asterisk runs (e.g. "****Label:** Value**")
+        $desc = preg_replace('/\*{4}([^*\n]+?)\*{2}([^*\n]*?)\*{2}/', '**$1**$2', $desc);
+        $desc = preg_replace('/\*{3,}(?=\S)/', '**', $desc);
+        $desc = preg_replace('/(?<=\S)\*{3,}/', '**', $desc);
+
         return trim($desc);
     }
 
@@ -182,7 +221,7 @@ class EventDateData
             return '';
         }
 
-        if (class_exists(Str::class) && method_exists(Str::class, 'markdown')) {
+        if (class_exists(Str::class) && method_exists(Str::class, 'markdown') && class_exists(CommonMarkConverter::class)) {
             return (string) Str::markdown($clean, ['allow_unsafe_links' => false]);
         }
 
@@ -277,14 +316,15 @@ class EventDateData
         // Ticketing / Offers
         $ticketing = $this->ticketing ?? $this->event?->ticketing;
         if ($ticketing !== null && $ticketing->hasTickets) {
-            $offerType = $ticketing->isSlidingScale() ? 'AggregateOffer' : 'Offer';
+            $isRange = $ticketing->hasPriceRange() || $ticketing->isSlidingScale();
+            $offerType = $isRange ? 'AggregateOffer' : 'Offer';
             $offers = [
                 '@type' => $offerType,
                 'priceCurrency' => $ticketing->currency ?? 'USD',
                 'availability' => ($this->isSoldOut || $ticketing->soldOut) ? 'https://schema.org/SoldOut' : 'https://schema.org/InStock',
             ];
 
-            if ($ticketing->isSlidingScale()) {
+            if ($isRange) {
                 $offers['lowPrice'] = $ticketing->minPrice;
                 if ($ticketing->maxPrice !== null) {
                     $offers['highPrice'] = $ticketing->maxPrice;
@@ -293,8 +333,8 @@ class EventDateData
                 $offers['price'] = $ticketing->minPrice;
             }
 
-            if ($ticketing->purchaseUrl ?? $ticketing->embedPurchaseUrl) {
-                $offers['url'] = $ticketing->purchaseUrl ?? $ticketing->embedPurchaseUrl;
+            if ($ticketing->effectiveUrl()) {
+                $offers['url'] = $ticketing->effectiveUrl();
             }
 
             $schema['offers'] = $offers;
@@ -356,6 +396,16 @@ class EventDateData
             description: $this->raw['description'] ?? null,
             eventStart: $this->eventStart,
             eventEnd: $this->eventEnd,
+            type: $this->type,
+            slug: $this->slug,
+            url: $this->url,
+            publicUrl: $this->publicUrl,
+            links: $this->links,
+            times: $this->times,
+            schedule: $this->schedule,
+            spaces: $this->spaces,
+            lineup: $this->lineup,
+            state: $this->state
         );
     }
 
@@ -447,6 +497,7 @@ class EventDateData
             'is_sold_out', 'isSoldOut' => $this->isSoldOut,
             'door_time', 'doorTime' => $this->doorTime,
             'tickets_remaining', 'ticketsRemaining' => $this->ticketsRemaining,
+            'public_url', 'publicUrl' => $this->publicUrl,
             default => $this->raw[$name] ?? $this->event?->$name,
         };
     }
@@ -461,6 +512,7 @@ class EventDateData
             'is_sold_out', 'isSoldOut' => true,
             'door_time', 'doorTime' => $this->doorTime !== null,
             'tickets_remaining', 'ticketsRemaining' => $this->ticketsRemaining !== null,
+            'public_url', 'publicUrl' => $this->publicUrl !== null,
             default => isset($this->raw[$name]) || (isset($this->event) && isset($this->event->$name)),
         };
     }

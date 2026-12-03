@@ -791,4 +791,260 @@ class EventsResourceTest extends TestCase
         $this->assertSame('17:30:00', $date->door_time);
         $this->assertSame('17:30:00', $date->doorTime);
     }
+
+    public function test_canonical_public_ticketing_and_ticket_type_fields(): void
+    {
+        $multiTierFixed = TicketingData::fromArray([
+            'enabled' => true,
+            'provider' => 'venue',
+            'on_sale' => true,
+            'sold_out' => false,
+            'is_free' => false,
+            'currency' => 'USD',
+            'price_min' => 15.0,
+            'price_max' => 40.0,
+            'fees_included_by_default' => true,
+            'has_assigned_seating' => true,
+            'has_pass_tickets' => true,
+            'is_sliding_scale' => false,
+            'is_by_donation' => false,
+            'sliding_scale_min_price' => null,
+            'purchase_url' => 'https://venuefamily.com/tickets/42',
+            'embed_purchase_url' => 'https://venuefamily.com/embed/tickets/42',
+            'external_url' => null,
+            'waiver_form_url' => 'https://venuefamily.com/forms/waiver',
+            'embed_waiver_form_url' => 'https://venuefamily.com/embed/forms/waiver',
+            'price_info' => '$15 GA / $40 VIP',
+            'direct_contact' => ['name' => 'Producer', 'email' => 'producer@example.test'],
+            'ticket_types' => [
+                [
+                    'id' => 'series-pass',
+                    'name' => 'Series Pass',
+                    'pricing_mode' => 'fixed',
+                    'price' => 42.50,
+                    'base_price' => 40.0,
+                    'fees_included' => true,
+                    'estimated_fee' => 2.50,
+                    'seating_mode' => 'assigned',
+                    'is_pass' => true,
+                    'pass_dates_count' => 4,
+                    'allows_late_join' => true,
+                    'date_ids' => [101, 102, 103, 104],
+                ],
+            ],
+        ]);
+
+        $this->assertTrue($multiTierFixed->hasTickets);
+        $this->assertTrue($multiTierFixed->isBuyable());
+        $this->assertSame(15.0, $multiTierFixed->minPrice);
+        $this->assertSame(40.0, $multiTierFixed->maxPrice);
+        $this->assertTrue($multiTierFixed->feesIncludedByDefault);
+        $this->assertTrue($multiTierFixed->hasAssignedSeating);
+        $this->assertTrue($multiTierFixed->hasPassTickets);
+        $this->assertFalse($multiTierFixed->isSlidingScale());
+        $this->assertFalse($multiTierFixed->isByDonation());
+        $this->assertTrue($multiTierFixed->hasPriceRange());
+        $this->assertFalse($multiTierFixed->isExternal());
+        $this->assertSame('https://venuefamily.com/tickets/42', $multiTierFixed->effectiveUrl());
+        $this->assertSame('https://venuefamily.com/forms/waiver', $multiTierFixed->waiverFormUrl);
+        $this->assertSame('https://venuefamily.com/embed/forms/waiver', $multiTierFixed->embedWaiverFormUrl);
+        $this->assertSame('$15 GA / $40 VIP', $multiTierFixed->priceInfo);
+        $this->assertSame('producer@example.test', $multiTierFixed->directContact['email']);
+        $this->assertSame('Tickets ($15 – $40)', $multiTierFixed->buttonLabel());
+
+        $passType = $multiTierFixed->ticketTypes[0];
+        $this->assertFalse($passType->isBuyerChoice());
+        $this->assertSame(40.0, $passType->basePrice);
+        $this->assertTrue($passType->feesIncluded);
+        $this->assertSame(2.50, $passType->estimatedFee);
+        $this->assertSame(4, $passType->passDatesCount);
+        $this->assertTrue($passType->allowsLateJoin);
+        $this->assertSame([101, 102, 103, 104], $passType->dateIds);
+
+        // Multi-tier fixed pricing uses AggregateOffer in Schema.org even when not sliding scale
+        $event = EventData::fromArray([
+            'id' => 42,
+            'title' => 'Multi-Tier Event',
+            'ticketing' => $multiTierFixed->raw,
+        ]);
+        $schema = $event->toSchemaOrg();
+        $this->assertSame('AggregateOffer', $schema['offers']['@type']);
+        $this->assertSame(15.0, $schema['offers']['lowPrice']);
+        $this->assertSame(40.0, $schema['offers']['highPrice']);
+
+        // Buyer-choice by donation (uncapped)
+        $byDonation = TicketingData::fromArray([
+            'enabled' => true,
+            'provider' => 'venue',
+            'on_sale' => true,
+            'sold_out' => false,
+            'price_min' => 0.0,
+            'price_max' => null,
+            'is_sliding_scale' => true,
+            'is_by_donation' => true,
+            'sliding_scale_min_price' => 0.0,
+            'external_url' => null,
+        ]);
+        $this->assertTrue($byDonation->isSlidingScale());
+        $this->assertTrue($byDonation->isByDonation());
+        $this->assertSame('By Donation', $byDonation->buttonLabel());
+
+        // Eventbrite handoff URL fallback
+        $external = TicketingData::fromArray([
+            'enabled' => true,
+            'provider' => 'eventbrite',
+            'on_sale' => true,
+            'external_url' => 'https://eventbrite.test/e/123',
+        ]);
+        $this->assertTrue($external->isExternal());
+        $this->assertSame('https://eventbrite.test/e/123', $external->effectiveUrl());
+    }
+
+    public function test_event_edition_dates_new_fields_and_markdown_repair(): void
+    {
+        $event = EventData::fromArray([
+            'id' => 77,
+            'title' => 'Showcase Series',
+            'description' => "****Doors:** 7:00 PM**\n\nNormal **Bold** text.",
+            'recurring' => true,
+            'private' => false,
+            'reserved' => false,
+            'coming_soon' => true,
+            'links' => [['name' => 'Website', 'url' => 'https://example.test']],
+            'lineup' => [['id' => 5, 'artist_name' => 'DJ Dawn']],
+            'spaces' => [['space_name' => 'Main Floor']],
+            'producers' => [['id' => 9, 'name' => 'Alex']],
+            'performers' => [['id' => 11, 'name' => 'Kai']],
+            'all_dates' => [
+                [
+                    'id' => 701,
+                    'date' => '2026-11-01',
+                    'type' => 'rehearsal',
+                    'status' => 'confirmed',
+                    'slug' => '2026-11-01-rehearsal',
+                ],
+                [
+                    'id' => 702,
+                    'date' => '2026-11-02',
+                    'type' => 'event',
+                    'status' => 'published',
+                    'slug' => '2026-11-02',
+                    'url' => '/events/showcase-series/2026-11-02',
+                    'public_url' => 'https://venuefamily.com/e/showcase-series/2026-11-02',
+                    'links' => [['name' => 'Tickets', 'url' => 'https://tickets.test']],
+                    'times' => ['setup_at' => '2026-11-02T17:00:00Z'],
+                    'schedule' => [['title' => 'Set 1']],
+                    'spaces' => [['space_name' => 'Theater']],
+                    'lineup' => [['id' => 5, 'artist_name' => 'DJ Dawn']],
+                    'state' => 'upcoming',
+                ],
+                [
+                    'id' => 703,
+                    'date' => '2026-11-03',
+                    'type' => null,
+                ],
+            ],
+        ]);
+
+        $this->assertTrue($event->recurring);
+        $this->assertFalse($event->isReserved());
+        $this->assertTrue($event->isComingSoon());
+        $this->assertCount(1, $event->links);
+        $this->assertCount(1, $event->lineup);
+        $this->assertCount(1, $event->spaces);
+        $this->assertCount(1, $event->producers);
+        $this->assertCount(1, $event->performers);
+
+        $editions = $event->editionDates();
+        $this->assertCount(2, $editions);
+        $this->assertSame(702, $editions[0]->id);
+        $this->assertSame(703, $editions[1]->id);
+        $this->assertFalse($event->allDates[0]->isEdition());
+        $this->assertTrue($event->allDates[1]->isEdition());
+        $this->assertTrue($event->allDates[2]->isEdition());
+
+        $edition = $event->allDates[1]->withEvent($event);
+        $this->assertSame('event', $edition->type);
+        $this->assertSame('2026-11-02', $edition->slug);
+        $this->assertSame('/events/showcase-series/2026-11-02', $edition->url);
+        $this->assertSame('https://venuefamily.com/e/showcase-series/2026-11-02', $edition->publicUrl);
+        $this->assertSame('https://venuefamily.com/e/showcase-series/2026-11-02', $edition->public_url);
+        $this->assertSame('Tickets', $edition->effectiveLinks()[0]['name']);
+        $this->assertSame('2026-11-02T17:00:00Z', $edition->times['setup_at']);
+        $this->assertSame('Set 1', $edition->schedule[0]['title']);
+        $this->assertSame('Theater', $edition->spaces[0]['space_name']);
+        $this->assertSame('DJ Dawn', $edition->lineup[0]['artist_name']);
+        $this->assertSame('upcoming', $edition->state);
+
+        // Malformed nested bold repair
+        $clean = $event->cleanDescription();
+        $this->assertSame("**Doors:** 7:00 PM\n\nNormal **Bold** text.", $clean);
+        $html = $event->descriptionHtml();
+        $this->assertStringContainsString('<strong>Doors:</strong> 7:00 PM', $html);
+        $this->assertStringContainsString('<strong>Bold</strong>', $html);
+    }
+
+    public function test_it_forwards_audience_and_editions_only_and_fetches_occurrence(): void
+    {
+        $client = new VenueFamilyClient('token', 'the-418-project');
+        $fake = $client->fake([
+            'events/ecstatic-dance/dates/2026-09-04' => [
+                'data' => [
+                    'id' => 108,
+                    'date' => '2026-09-04',
+                    'slug' => '2026-09-04',
+                    'state' => 'upcoming',
+                    'lineup' => [['id' => 9, 'artist_name' => 'DJ Sol']],
+                ],
+            ],
+            'events/ecstatic-dance/dates' => [
+                'data' => [
+                    ['id' => 108, 'date' => '2026-09-04', 'type' => 'event'],
+                ],
+            ],
+            'events/ecstatic-dance' => [
+                'data' => [
+                    'id' => 42,
+                    'title' => 'Ecstatic Dance',
+                ],
+            ],
+            'eventDates/108' => [
+                'data' => [
+                    'id' => 108,
+                    'date' => '2026-09-04',
+                ],
+            ],
+            'events/upcoming' => [
+                'data' => [],
+            ],
+        ]);
+
+        $occurrence = $client->events()->occurrence('ecstatic-dance', '2026-09-04', ['audience' => 'public']);
+        $this->assertSame(108, $occurrence->id);
+        $this->assertSame('upcoming', $occurrence->state);
+        $this->assertSame('DJ Sol', $occurrence->lineup[0]['artist_name']);
+
+        $client->events()->dates('ecstatic-dance', ['editions_only' => 1]);
+        $client->events()->find('ecstatic-dance', ['audience' => 'public', 'editions_only' => 1]);
+        $client->events()->date(108, ['audience' => 'public']);
+        $client->events()->upcoming(query: ['audience' => 'public', 'editions_only' => 1]);
+
+        $fake->assertSent(fn ($m, $u, $o) => $m === 'GET'
+            && str_contains($u, 'events/ecstatic-dance/dates/2026-09-04')
+            && ($o['query']['audience'] ?? null) === 'public');
+        $fake->assertSent(fn ($m, $u, $o) => $m === 'GET'
+            && str_ends_with($u, 'events/ecstatic-dance/dates')
+            && ($o['query']['editions_only'] ?? null) === 1);
+        $fake->assertSent(fn ($m, $u, $o) => $m === 'GET'
+            && str_ends_with($u, 'events/ecstatic-dance')
+            && ($o['query']['audience'] ?? null) === 'public'
+            && ($o['query']['editions_only'] ?? null) === 1);
+        $fake->assertSent(fn ($m, $u, $o) => $m === 'GET'
+            && str_ends_with($u, 'eventDates/108')
+            && ($o['query']['audience'] ?? null) === 'public');
+        $fake->assertSent(fn ($m, $u, $o) => $m === 'GET'
+            && str_ends_with($u, 'events/upcoming')
+            && ($o['query']['audience'] ?? null) === 'public'
+            && ($o['query']['editions_only'] ?? null) === 1);
+    }
 }

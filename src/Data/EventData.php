@@ -13,6 +13,7 @@ class EventData
      * @param  EventDateData[]  $upcomingDates
      * @param  EventDateData[]  $allDates
      * @param  MediaData[]  $images
+     * @param  array<string, bool>|null  $roles
      */
     public function __construct(
         public readonly int $id,
@@ -33,7 +34,17 @@ class EventData
         public readonly array $allDates = [],
         public readonly array $images = [],
         public readonly array $raw = [],
-        ?string $name = null
+        ?string $name = null,
+        public readonly bool $recurring = false,
+        public readonly bool $private = false,
+        public readonly bool $reserved = false,
+        public readonly bool $comingSoon = false,
+        public readonly array $links = [],
+        public readonly array $lineup = [],
+        public readonly array $spaces = [],
+        public readonly array $producers = [],
+        public readonly array $performers = [],
+        public readonly ?array $roles = null
     ) {
         $this->name = $name ?? $this->title;
     }
@@ -101,8 +112,48 @@ class EventData
             allDates: $allDates,
             images: $images,
             raw: $data,
-            name: $data['name'] ?? $title
+            name: $data['name'] ?? $title,
+            recurring: (bool) ($data['recurring'] ?? false),
+            private: (bool) ($data['private'] ?? false),
+            reserved: (bool) ($data['reserved'] ?? false),
+            comingSoon: (bool) ($data['coming_soon'] ?? false),
+            links: is_array($data['links'] ?? null) ? $data['links'] : [],
+            lineup: is_array($data['lineup'] ?? null) ? $data['lineup'] : [],
+            spaces: is_array($data['spaces'] ?? null) ? $data['spaces'] : [],
+            producers: is_array($data['producers'] ?? null) ? $data['producers'] : [],
+            performers: is_array($data['performers'] ?? null) ? $data['performers'] : [],
+            roles: is_array($data['roles'] ?? null) ? $data['roles'] : null
         );
+    }
+
+    public function isReserved(): bool
+    {
+        return $this->reserved || $this->private;
+    }
+
+    public function isComingSoon(): bool
+    {
+        return $this->comingSoon;
+    }
+
+    /**
+     * Filter event dates to exclude non-edition production blocks (rehearsal, setup, cleanup).
+     *
+     * @return EventDateData[]
+     */
+    public function editionDates(): array
+    {
+        $source = ! empty($this->allDates) ? $this->allDates : $this->upcomingDates;
+
+        return array_values(array_filter(
+            $source,
+            fn (EventDateData $date) => $date->isEdition()
+        ));
+    }
+
+    public function effectiveLinks(): array
+    {
+        return ! empty($this->nextDate?->links) ? $this->nextDate->links : $this->links;
     }
 
     /**
@@ -234,6 +285,11 @@ class EventData
         $desc = preg_replace('/<span\s*>([\s\S]*?)<\/span>/i', '$1', $desc);
         $desc = preg_replace('/<\/?span[^>]*>/i', '', $desc);
 
+        // 6. Repair malformed nested CommonMark asterisk runs (e.g. "****Label:** Value**")
+        $desc = preg_replace('/\*{4}([^*\n]+?)\*{2}([^*\n]*?)\*{2}/', '**$1**$2', $desc);
+        $desc = preg_replace('/\*{3,}(?=\S)/', '**', $desc);
+        $desc = preg_replace('/(?<=\S)\*{3,}/', '**', $desc);
+
         return trim($desc);
     }
 
@@ -348,14 +404,15 @@ class EventData
         // Ticketing / Offers
         $ticketing = $this->activeTicketing();
         if ($ticketing !== null && $ticketing->hasTickets) {
-            $offerType = $ticketing->isSlidingScale() ? 'AggregateOffer' : 'Offer';
+            $isRange = $ticketing->hasPriceRange() || $ticketing->isSlidingScale();
+            $offerType = $isRange ? 'AggregateOffer' : 'Offer';
             $offers = [
                 '@type' => $offerType,
                 'priceCurrency' => $ticketing->currency ?? 'USD',
                 'availability' => $ticketing->soldOut ? 'https://schema.org/SoldOut' : 'https://schema.org/InStock',
             ];
 
-            if ($ticketing->isSlidingScale()) {
+            if ($isRange) {
                 $offers['lowPrice'] = $ticketing->minPrice;
                 if ($ticketing->maxPrice !== null) {
                     $offers['highPrice'] = $ticketing->maxPrice;
@@ -364,8 +421,8 @@ class EventData
                 $offers['price'] = $ticketing->minPrice;
             }
 
-            if ($ticketing->purchaseUrl ?? $ticketing->embedPurchaseUrl) {
-                $offers['url'] = $ticketing->purchaseUrl ?? $ticketing->embedPurchaseUrl;
+            if ($ticketing->effectiveUrl()) {
+                $offers['url'] = $ticketing->effectiveUrl();
             }
 
             $schema['offers'] = $offers;

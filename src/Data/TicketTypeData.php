@@ -4,6 +4,9 @@ namespace VenueFamily\Data;
 
 class TicketTypeData
 {
+    /**
+     * @param  int[]  $dateIds
+     */
     public function __construct(
         public readonly string $id,
         public readonly string $name,
@@ -23,7 +26,12 @@ class TicketTypeData
         public readonly bool $isPass = false,
         public readonly bool $allowsLateJoin = false,
         public readonly array $sessions = [],
-        public readonly array $raw = []
+        public readonly array $raw = [],
+        public readonly ?float $basePrice = null,
+        public readonly bool $feesIncluded = false,
+        public readonly ?float $estimatedFee = null,
+        public readonly ?int $passDatesCount = null,
+        public readonly array $dateIds = []
     ) {}
 
     public static function fromArray(array $data): self
@@ -47,8 +55,18 @@ class TicketTypeData
             isPass: (bool) ($data['is_pass'] ?? false),
             allowsLateJoin: (bool) ($data['allows_late_join'] ?? false),
             sessions: $data['sessions'] ?? [],
-            raw: $data
+            raw: $data,
+            basePrice: isset($data['base_price']) ? (float) $data['base_price'] : null,
+            feesIncluded: (bool) ($data['fees_included'] ?? false),
+            estimatedFee: isset($data['estimated_fee']) ? (float) $data['estimated_fee'] : null,
+            passDatesCount: isset($data['pass_dates_count']) ? (int) $data['pass_dates_count'] : null,
+            dateIds: array_values(array_map('intval', is_array($data['date_ids'] ?? null) ? $data['date_ids'] : []))
         );
+    }
+
+    public function isBuyerChoice(): bool
+    {
+        return $this->pricingMode === 'buyer_choice';
     }
 
     public function toArray(): array
